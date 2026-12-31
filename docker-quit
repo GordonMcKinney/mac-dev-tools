@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+
+show_help() {
+    cat <<'HELP'
+Usage: docker-quit [--help]
+
+If the Docker daemon is running, stop all running containers. If Podman is
+installed, also ask it to stop its machine. Docker Desktop itself is not
+quit by this command.
+
+Set DOCKER_CLI to an executable path to select a specific Docker CLI.
+Podman is optional.
+
+HELP
+}
+
+if [[ "${1:-}" == "--help" ]]; then
+    show_help
+    exit 0
+fi
+
+if [[ "$#" -ne 0 ]]; then
+    printf 'Usage: %s [--help]\n' "${0##*/}" >&2
+    exit 2
+fi
+
+resolve_docker_cli() {
+    local self_path path_entry candidate
+    local -a path_entries
+
+    self_path=$(command -v "$0" 2>/dev/null || printf '%s' "$0")
+    [[ "$self_path" == /* ]] || self_path="$PWD/$self_path"
+
+    if [[ -n "${DOCKER_CLI:-}" ]]; then
+        candidate=$DOCKER_CLI
+        if [[ -x "$candidate" && ! "$candidate" -ef "$self_path" ]]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+        return 1
+    fi
+
+    IFS=: read -r -a path_entries <<< "${PATH:-}"
+    for path_entry in "${path_entries[@]}"; do
+        [[ -n "$path_entry" ]] || path_entry=.
+        candidate="$path_entry/docker"
+        if [[ -x "$candidate" && ! "$candidate" -ef "$self_path" ]]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+if ! docker_cli=$(resolve_docker_cli); then
+    printf 'docker-quit: no Docker CLI found. Install Docker or set DOCKER_CLI.\n' >&2
+    exit 127
+fi
+
+if "$docker_cli" info >/dev/null 2>&1; then
+    running_containers=()
+    while IFS= read -r container; do
+        [[ -n "$container" ]] && running_containers+=("$container")
+    done < <("$docker_cli" ps -q)
+
+    if [[ "${#running_containers[@]}" -gt 0 ]]; then
+        printf 'Stopping running containers...\n'
+        "$docker_cli" stop "${running_containers[@]}"
+    fi
+
+    if command -v podman >/dev/null 2>&1; then
+        printf 'Asking Podman to stop its machine...\n'
+        if ! podman machine stop; then
+            printf 'docker-quit: Podman machine stop failed or no machine is available.\n' >&2
+        fi
+    else
+        printf 'Podman not found; skipping optional machine shutdown.\n'
+    fi
+else
+    printf 'The Docker daemon is not running.\n'
+fi

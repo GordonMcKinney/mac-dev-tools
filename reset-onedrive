@@ -1,0 +1,102 @@
+#!/bin/sh
+set -eu
+
+usage() {
+    printf 'Usage: %s [OneDrive.app]\n' "$0" >&2
+    exit 2
+}
+
+[ "$#" -le 1 ] || usage
+app=${1:-/Applications/OneDrive.app}
+
+if [ ! -d "$app" ]; then
+    printf 'OneDrive app bundle not found: %s\n' "$app" >&2
+    exit 1
+fi
+
+resources="$app/Contents/Resources"
+standard="$resources/ResetOneDriveApp.command"
+standalone="$resources/ResetOneDriveAppStandalone.command"
+if [ -f "$standard" ]; then
+    reset_script=$standard
+elif [ -f "$standalone" ]; then
+    reset_script=$standalone
+else
+    printf 'No bundled OneDrive reset script found in %s\n' "$resources" >&2
+    exit 1
+fi
+
+if [ ! -t 0 ]; then
+    printf 'Refusing to reset OneDrive without interactive confirmation.\n' >&2
+    exit 1
+fi
+
+printf '\n'
+printf '%s\n' '!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!'
+printf '%s\n' 'WARNING: RESETS ONEDRIVE STATE TO FIX SYNCHRONIZATION'
+printf '%s\n' 'It quits OneDrive and resets the internal active sync folder.'
+printf '%s\n' 'Unsynced local changes may be lost.'
+printf '\n'
+printf '%s\n' 'The Microsoft reset script will create a timestamped backup'
+printf '%s\n' 'folder in ~/Library/CloudStorage but do not assume that backup'
+printf '%s\n' 'is complete or guaranteed. Verify important files in the cloud first.'
+printf '\n'
+printf '%s\n' 'After reset, this command relaunches OneDrive.'
+printf '%s\n' '!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!'
+printf '\n'
+printf 'Reset script: %s\n' "$reset_script"
+printf 'Type exactly "CONFIRM RESET" to continue: '
+IFS= read -r answer
+if [ "$answer" != 'CONFIRM RESET' ]; then
+    printf 'Confirmation did not match; cancelled.\n' >&2
+    exit 1
+fi
+
+if pgrep -x OneDrive >/dev/null 2>&1; then
+    command -v osascript >/dev/null 2>&1 || {
+        printf 'osascript is required to quit OneDrive cleanly.\n' >&2
+        exit 1
+    }
+    osascript -e 'tell application "OneDrive" to quit'
+    attempts=0
+    while pgrep -x OneDrive >/dev/null 2>&1; do
+        if [ "$attempts" -ge 15 ]; then
+            printf 'OneDrive did not quit; reset was not started.\n' >&2
+            exit 1
+        fi
+        sleep 1
+        attempts=$((attempts + 1))
+    done
+fi
+
+if /bin/bash "$reset_script"; then
+    printf 'OneDrive reset script completed.\n'
+else
+    result=$?
+    printf 'OneDrive reset script failed (exit %s).\n' "$result" >&2
+    exit "$result"
+fi
+
+open -a "$app" &
+onedrive_open_pid=$!
+open "$HOME/Library/CloudStorage" &
+finder_open_pid=$!
+
+onedrive_open_status=0
+finder_open_status=0
+wait "$onedrive_open_pid" || onedrive_open_status=$?
+wait "$finder_open_pid" || finder_open_status=$?
+
+if [ "$onedrive_open_status" -eq 0 ]; then
+    printf 'OneDrive launch requested.\n'
+else
+    printf 'Reset completed, but OneDrive could not be launched. Open it manually from Applications.\n' >&2
+fi
+if [ "$finder_open_status" -eq 0 ]; then
+    printf 'Opened %s in Finder.\n' "$HOME/Library/CloudStorage"
+else
+    printf 'Could not open the CloudStorage folder in Finder.\n' >&2
+fi
+if [ "$onedrive_open_status" -ne 0 ] || [ "$finder_open_status" -ne 0 ]; then
+    exit 1
+fi

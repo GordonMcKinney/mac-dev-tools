@@ -1,0 +1,239 @@
+#!/bin/bash
+
+set -u
+
+readonly CAFFEINATE="/usr/bin/caffeinate"
+readonly PGREP="/usr/bin/pgrep"
+readonly LAUNCHCTL="/bin/launchctl"
+readonly MKDIR="/bin/mkdir"
+readonly MKTEMP="/usr/bin/mktemp"
+readonly PLUTIL="/usr/bin/plutil"
+readonly CAT="/bin/cat"
+readonly CP="/bin/cp"
+readonly CHMOD="/bin/chmod"
+readonly RM="/bin/rm"
+readonly LABEL="com.local.nosleep-on-acpower"
+readonly MARKER="nosleep-on-acpower-managed-agent"
+
+TEMP_PLIST=""
+agent_dir="${HOME:-}/Library/LaunchAgents"
+agent_plist="$agent_dir/$LABEL.plist"
+
+cleanup_temp_plist() {
+    if [ -n "$TEMP_PLIST" ]; then
+        "$RM" -f "$TEMP_PLIST"
+    fi
+}
+
+trap cleanup_temp_plist EXIT
+
+usage() {
+    printf 'Usage: %s [--install|--uninstall|--status]\n' "${0##*/}"
+    printf '  Keep the user session awake while on AC power using caffeinate.\n'
+    printf '  Run without flags to start a foreground keep-awake assertion.\n'
+    printf '  --install  Install and load a per-user LaunchAgent at login.\n'
+    printf '  --uninstall  Stop and remove this script’s per-user LaunchAgent.\n'
+    printf '  --status   Report keep-awake and LaunchAgent state.\n'
+}
+
+caffeinate_running() {
+    "$PGREP" -f '(^|/)caffeinate -s$' >/dev/null 2>&1
+}
+
+show_status() {
+    if caffeinate_running; then
+        printf 'Current keep-awake state: active (caffeinate -s is running; effective on AC power).\n'
+    else
+        printf 'Current keep-awake state: inactive.\n'
+    fi
+}
+
+show_agent_status() {
+    local uid domain loaded
+
+    uid=$(/usr/bin/id -u) || return 1
+    domain="gui/$uid"
+
+    if [ -f "$agent_plist" ] && /usr/bin/grep -Fq "$MARKER" "$agent_plist"; then
+        if loaded=$("$LAUNCHCTL" print "$domain/$LABEL" 2>/dev/null); then
+            if printf '%s\n' "$loaded" | /usr/bin/grep -Fq 'state = running' && caffeinate_running; then
+                printf 'LaunchAgent: installed and running.\n'
+            else
+                printf 'LaunchAgent: installed but not running.\n'
+            fi
+        else
+            printf 'LaunchAgent: installed but not loaded.\n'
+        fi
+    elif [ -e "$agent_plist" ]; then
+        printf 'LaunchAgent: a plist exists but is not managed by this script.\n'
+    elif "$LAUNCHCTL" print "$domain/$LABEL" >/dev/null 2>&1; then
+        printf 'LaunchAgent: loaded but its plist is missing.\n'
+    else
+        printf 'LaunchAgent: not installed or running.\n'
+    fi
+}
+
+install_agent() {
+    local uid domain loaded
+
+    if [ "${EUID:-$(/usr/bin/id -u)}" -eq 0 ]; then
+        printf 'Error: install this as your logged-in user, without sudo.\n' >&2
+        return 1
+    fi
+    if [[ -z "${HOME:-}" || "$HOME" != /* ]]; then
+        printf 'Error: HOME must be set to an absolute path for the logged-in user.\n' >&2
+        return 1
+    fi
+
+    uid=$(/usr/bin/id -u) || return 1
+    domain="gui/$uid"
+
+    if [ -f "$agent_plist" ] && ! /usr/bin/grep -Fq "$MARKER" "$agent_plist"; then
+        printf 'Error: refusing to overwrite an existing unrecognized file: %s\n' "$agent_plist" >&2
+        return 1
+    fi
+
+    if loaded=$("$LAUNCHCTL" print "$domain/$LABEL" 2>/dev/null); then
+        if [ ! -f "$agent_plist" ] || ! /usr/bin/grep -Fq "$MARKER" "$agent_plist"; then
+            printf 'Error: a LaunchAgent with label %s is already loaded but is not managed by this script.\n' "$LABEL" >&2
+            return 1
+        fi
+        if printf '%s\n' "$loaded" | /usr/bin/grep -Fq 'state = running' && caffeinate_running; then
+            show_agent_status
+            return 0
+        fi
+        if ! "$LAUNCHCTL" bootout "$domain/$LABEL"; then
+            printf 'Error: unable to stop the existing LaunchAgent before updating it.\n' >&2
+            return 1
+        fi
+    fi
+
+    "$MKDIR" -p "$agent_dir" || {
+        printf 'Error: unable to create %s.\n' "$agent_dir" >&2
+        return 1
+    }
+
+    TEMP_PLIST=$("$MKTEMP" "$agent_dir/.nosleep-on-acpower.XXXXXX") || {
+        printf 'Error: unable to create a temporary LaunchAgent file.\n' >&2
+        return 1
+    }
+
+    "$CAT" > "$TEMP_PLIST" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- $MARKER -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>$LABEL</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>$CAFFEINATE</string>
+        <string>-s</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+</dict>
+</plist>
+PLIST
+
+    if ! "$PLUTIL" -lint "$TEMP_PLIST" >/dev/null; then
+        printf 'Error: generated LaunchAgent plist is invalid.\n' >&2
+        return 1
+    fi
+    "$CHMOD" 644 "$TEMP_PLIST" || return 1
+    "$CP" "$TEMP_PLIST" "$agent_plist" || {
+        printf 'Error: unable to install %s.\n' "$agent_plist" >&2
+        return 1
+    }
+    "$CHMOD" 644 "$agent_plist" || return 1
+
+    if ! "$LAUNCHCTL" enable "$domain/$LABEL" || ! "$LAUNCHCTL" bootstrap "$domain" "$agent_plist"; then
+        printf 'Error: LaunchAgent was written but could not be loaded.\n' >&2
+        return 1
+    fi
+
+    show_agent_status
+}
+
+uninstall_agent() {
+    local uid domain
+
+    if [ "${EUID:-$(/usr/bin/id -u)}" -eq 0 ]; then
+        printf 'Error: uninstall this as your logged-in user, without sudo.\n' >&2
+        return 1
+    fi
+    if [[ -z "${HOME:-}" || "$HOME" != /* ]]; then
+        printf 'Error: HOME must be set to an absolute path for the logged-in user.\n' >&2
+        return 1
+    fi
+
+    uid=$(/usr/bin/id -u) || return 1
+    domain="gui/$uid"
+
+    if [ -f "$agent_plist" ] && ! /usr/bin/grep -Fq "$MARKER" "$agent_plist"; then
+        printf 'Error: refusing to remove an unrecognized file: %s\n' "$agent_plist" >&2
+        return 1
+    fi
+
+    if "$LAUNCHCTL" print "$domain/$LABEL" >/dev/null 2>&1; then
+        if [ ! -f "$agent_plist" ] || ! /usr/bin/grep -Fq "$MARKER" "$agent_plist"; then
+            printf 'Error: a LaunchAgent with label %s is loaded but is not managed by this script.\n' "$LABEL" >&2
+            return 1
+        fi
+        if ! "$LAUNCHCTL" bootout "$domain/$LABEL"; then
+            printf 'Error: unable to stop the LaunchAgent.\n' >&2
+            return 1
+        fi
+    fi
+
+    if [ -f "$agent_plist" ]; then
+        "$RM" -f "$agent_plist" || {
+            printf 'Error: unable to remove %s.\n' "$agent_plist" >&2
+            return 1
+        }
+        printf 'Per-user LaunchAgent stopped and removed.\n'
+    else
+        printf 'Per-user LaunchAgent is not installed.\n'
+    fi
+    show_status
+}
+
+case "${1-}" in
+    "")
+        show_status
+        if caffeinate_running; then
+            printf 'A caffeinate -s process is already running.\n'
+            exit 0
+        fi
+        printf 'Starting caffeinate -s; press Ctrl-C to stop it.\n'
+        exec "$CAFFEINATE" -s
+        ;;
+    --install)
+        [ "$#" -eq 1 ] || { usage >&2; exit 2; }
+        install_agent
+        exit $?
+        ;;
+    --uninstall)
+        [ "$#" -eq 1 ] || { usage >&2; exit 2; }
+        uninstall_agent
+        exit $?
+        ;;
+    --status)
+        [ "$#" -eq 1 ] || { usage >&2; exit 2; }
+        show_status
+        show_agent_status
+        exit 0
+        ;;
+    --help|-h)
+        [ "$#" -eq 1 ] || { usage >&2; exit 2; }
+        usage
+        exit 0
+        ;;
+    *)
+        usage >&2
+        exit 2
+        ;;
+esac

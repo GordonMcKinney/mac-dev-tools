@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+
+# OpenSSL requires the port number.
+if [[ "$#" -ne 1 ]]; then
+  printf 'Usage: %s HOST:PORT\n' "${0##*/}" >&2
+  exit 2
+fi
+
+SERVER=$1
+server_pattern='^([[:alnum:].-]+|\[[[:xdigit:]:.]+\]):([0-9]{1,5})$'
+if [[ ! "$SERVER" =~ $server_pattern ]]; then
+  printf '%s: expected a hostname or [IPv6]:PORT, got an invalid server value.\n' "${0##*/}" >&2
+  exit 2
+fi
+
+SERVER_PORT=${BASH_REMATCH[2]}
+if ((10#$SERVER_PORT < 1 || 10#$SERVER_PORT > 65535)); then
+  printf '%s: port must be between 1 and 65535.\n' "${0##*/}" >&2
+  exit 2
+fi
+
+DELAY=1
+ciphers=$(openssl ciphers 'ALL:eNULL' | sed -e 's/:/ /g')
+
+echo "Obtaining cipher list from $(openssl version)."
+
+for cipher in ${ciphers[@]}
+do
+echo -n "Testing $cipher..."
+result=$(echo -n | openssl s_client -cipher "$cipher" -connect "$SERVER" 2>&1)
+if [[ "$result" =~ ":error:" ]] ; then
+  error=$(printf '%s' "$result" | cut -d':' -f6)
+  echo NO \($error\)
+else
+  if [[ "$result" =~ "Cipher is ${cipher}" || "$result" =~ "Cipher    :" ]] ; then
+    echo YES
+  else
+    echo UNKNOWN RESPONSE
+    printf '%s\n' "$result"
+  fi
+fi
+sleep $DELAY
+done

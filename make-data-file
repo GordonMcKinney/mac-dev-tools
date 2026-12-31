@@ -1,0 +1,232 @@
+#!/bin/sh
+set -eu
+
+show_usage() {
+    printf 'Usage: %s [--random] DIRECTORY [SIZE_MB]\n' "$0"
+    printf 'Create testSIZE.bin in DIRECTORY (default: 10 MB of zeros).\n'
+}
+
+usage_error() {
+    show_usage >&2
+    exit 2
+}
+
+random=false
+end_options=false
+directory=
+directory_set=false
+size=
+size_set=false
+
+for argument do
+    if [ "$end_options" = false ]; then
+        case "$argument" in
+            --random)
+                random=true
+                continue
+                ;;
+            --)
+                end_options=true
+                continue
+                ;;
+            --help|-h)
+                show_usage
+                exit 0
+                ;;
+            -*)
+                printf 'Unknown option: %s\n' "$argument" >&2
+                usage_error
+                ;;
+        esac
+    fi
+
+    if [ "$directory_set" = false ]; then
+        directory=$argument
+        directory_set=true
+    elif [ "$size_set" = false ]; then
+        size=$argument
+        size_set=true
+    else
+        usage_error
+    fi
+done
+
+if [ "$directory_set" = false ] || [ -z "$directory" ]; then
+    usage_error
+fi
+
+[ -d "$directory" ] || {
+    printf 'Directory not found: %s\n' "$directory" >&2
+    exit 1
+}
+directory=$(cd "$directory" && pwd -P)
+
+if [ "$size_set" = false ]; then
+    size=10
+fi
+
+case "$size" in
+    ''|*[!0-9]*)
+        printf 'SIZE_MB must be a positive integer.\n' >&2
+        exit 2
+        ;;
+esac
+size=$(printf '%s' "$size" | sed 's/^0*//')
+[ -n "$size" ] || {
+    printf 'SIZE_MB must be a positive integer.\n' >&2
+    exit 2
+}
+
+output="$directory/test${size}.bin"
+tmp=$(mktemp "$directory/.make-data-file.XXXXXX")
+stats=$(mktemp "$directory/.make-data-file-stats.XXXXXX")
+dd_pid=
+monitor_pid=
+cleanup() {
+    if [ -n "$monitor_pid" ]; then
+        kill "$monitor_pid" 2>/dev/null || :
+        wait "$monitor_pid" 2>/dev/null || :
+    fi
+    if [ -n "$dd_pid" ]; then
+        kill "$dd_pid" 2>/dev/null || :
+        wait "$dd_pid" 2>/dev/null || :
+    fi
+    rm -f "$tmp" "$stats"
+}
+trap cleanup 0
+interrupt() {
+    trap '' INT
+    if [ -n "$dd_pid" ]; then
+        kill -TERM "$dd_pid" 2>/dev/null || :
+        kill -KILL "$dd_pid" 2>/dev/null || :
+        wait "$dd_pid" 2>/dev/null || :
+        dd_pid=
+    fi
+    if [ -t 2 ]; then
+        printf '\r\033[K' >&2
+    fi
+    exit 130
+}
+trap interrupt INT
+trap 'exit 1' HUP TERM
+
+if [ "$random" = true ]; then
+    source=/dev/urandom
+    kind=random
+else
+    source=/dev/zero
+    kind=zeros
+fi
+
+progress_monitor() {
+    trap - 0
+    sleep_pid=
+    stop_monitor() {
+        if [ -n "$sleep_pid" ]; then
+            kill "$sleep_pid" 2>/dev/null || :
+        fi
+        exit 0
+    }
+    trap stop_monitor HUP INT TERM
+    while :; do
+        sleep 5 &
+        sleep_pid=$!
+        wait "$sleep_pid" || break
+        sleep_pid=
+        process_state=$(ps -p "$dd_pid" -o stat= 2>/dev/null || :)
+        case "$process_state" in
+            ''|Z*) break ;;
+        esac
+        completed_bytes=$(stat -f '%z' "$tmp" 2>/dev/null || printf '0')
+        progress=$(awk -v bytes="$completed_bytes" -v total_mb="$size" 'function grouped(value, text, result, digits, i) {
+            text = sprintf("%.0f", value)
+            digits = length(text)
+            for (i = 1; i <= digits; i++) {
+                result = result substr(text, i, 1)
+                if ((digits - i) % 3 == 0 && i < digits) {
+                    result = result ","
+                }
+            }
+            return result
+        }
+        BEGIN {
+            total_bytes = total_mb * 1048576
+            percent = total_bytes > 0 ? bytes * 100 / total_bytes : 0
+            if (bytes >= total_bytes) {
+                printf "Progress: %s MB submitted; waiting for the drive to finish", grouped(total_mb)
+            } else {
+                printf "Progress: %s MB / %s MB (%.1f%%)", grouped(bytes / 1048576), grouped(total_mb), percent
+            }
+        }')
+        printf '\r\033[K%s' "$progress" >&2
+    done
+}
+
+dd if="$source" of="$tmp" bs=1m count="$size" 2>"$stats" &
+dd_pid=$!
+if [ -t 2 ]; then
+    progress_monitor &
+    monitor_pid=$!
+fi
+
+if wait "$dd_pid"; then
+    dd_pid=
+    if [ -n "$monitor_pid" ]; then
+        kill "$monitor_pid" 2>/dev/null || :
+        wait "$monitor_pid" || :
+        monitor_pid=
+    fi
+    if [ -t 2 ]; then
+        printf '\r\033[KProgress: %s MB / %s MB (100%%)\n' "$size" "$size" >&2
+    fi
+else
+    dd_status=$?
+    dd_pid=
+    if [ -n "$monitor_pid" ]; then
+        kill "$monitor_pid" 2>/dev/null || :
+        wait "$monitor_pid" || :
+        monitor_pid=
+    fi
+    if [ -t 2 ]; then
+        printf '\r\033[K' >&2
+    fi
+    cat "$stats" >&2
+    exit "$dd_status"
+fi
+mv -f "$tmp" "$output"
+printf 'Created %s (%s MB, %s data).\n' "$output" "$size" "$kind"
+
+elapsed=$(sed -n 's/.*bytes transferred in \([0-9.][0-9.]*\) secs.*/\1/p' "$stats" | tail -n 1)
+bytes_per_second=$(sed -n 's/.*(\([0-9.][0-9.]*\) bytes\/sec).*/\1/p' "$stats" | tail -n 1)
+if [ -n "$elapsed" ] && [ -n "$bytes_per_second" ]; then
+    awk -v seconds="$elapsed" -v bps="$bytes_per_second" 'BEGIN {
+        mbps = bps / 1000000
+        gbph = bps * 3600 / 1000000000
+        if (seconds < 1) {
+            duration = sprintf("%.1f ms", seconds * 1000)
+        } else if (seconds < 60) {
+            duration = sprintf("%.2f sec", seconds)
+        } else if (seconds < 3600) {
+            duration = sprintf("%d min %02d sec", int(seconds / 60), int(seconds) % 60)
+        } else {
+            duration = sprintf("%d hr %02d min %02d sec", int(seconds / 3600), int(seconds / 60) % 60, int(seconds) % 60)
+        }
+        printf "Time: %s | Speed: %s MB/s | %s GB/hr\n", duration, rate(mbps), rate(gbph)
+    }
+    function rate(value, text, result, digits, i) {
+        if (value < 1) {
+            return sprintf("%.2f", value)
+        }
+        text = sprintf("%.0f", value)
+        digits = length(text)
+        for (i = 1; i <= digits; i++) {
+            result = result substr(text, i, 1)
+            if ((digits - i) % 3 == 0 && i < digits) {
+                result = result ","
+            }
+        }
+        return result
+    }'
+else
+    printf 'Timing details were unavailable from dd.\n' >&2
+fi

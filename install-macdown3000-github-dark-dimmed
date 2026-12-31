@@ -1,0 +1,260 @@
+#!/bin/bash
+
+set -u
+
+APP_SUPPORT="$HOME/Library/Application Support/MacDown 3000"
+
+if [[ ! -d "$APP_SUPPORT" ]]; then
+  printf 'Error: MacDown 3000 support folder not found: %s\n' "$APP_SUPPORT" >&2
+  exit 1
+fi
+
+printf 'Install the GitHub Dark Dimmed theme? [y/N] '
+if ! IFS= read -r answer; then
+  answer=""
+fi
+
+case "$answer" in
+  [yY]|[yY][eE][sS]) ;;
+  *)
+    printf 'Installation cancelled.\n'
+    exit 0
+    ;;
+esac
+
+STYLE_PATH="$APP_SUPPORT/Themes/GitHub Dark Dimmed.style"
+CSS_PATH="$APP_SUPPORT/Styles/github-dark-dimmed.css"
+
+if [[ -e "$STYLE_PATH" || -e "$CSS_PATH" ]]; then
+  printf 'Error: refusing to overwrite existing theme file(s):\n' >&2
+  [[ ! -e "$STYLE_PATH" ]] || printf '  %s\n' "$STYLE_PATH" >&2
+  [[ ! -e "$CSS_PATH" ]] || printf '  %s\n' "$CSS_PATH" >&2
+  exit 1
+fi
+
+if ! mkdir -p "${STYLE_PATH%/*}" "${CSS_PATH%/*}"; then
+  printf 'Error: could not create the MacDown 3000 theme directories.\n' >&2
+  exit 1
+fi
+
+if ! cat > "$STYLE_PATH" <<'STYLE_EOF'
+# GitHub Dark Dimmed Theme for MacDown 3000
+editor
+foreground: adbac7
+background: 22272e
+caret: 539bf5
+
+editor-selection
+foreground: adbac7
+background: 2d333b
+
+heading
+foreground: f2f4f8
+font-style: bold
+
+link
+foreground: 539bf5
+
+code
+foreground: e6edf3
+background: 2d333b
+
+comment
+foreground: 768390
+font-style: italic
+
+block-quote
+foreground: 768390
+STYLE_EOF
+then
+  printf 'Error: could not write the theme file: %s\n' "$STYLE_PATH" >&2
+  exit 1
+fi
+
+if ! cat > "$CSS_PATH" <<'CSS_EOF'
+/* 
+ * Official GitHub Dark Dimmed CSS
+ * Remapped explicitly for MacDown 3000 App Environment
+ */
+
+body {
+  background-color: #22272e;
+  color: #adbac7;
+  font-family: -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif,"Apple Color Emoji","Segoe UI Emoji";
+  font-size: 16px;
+  line-height: 1.7;
+  word-wrap: break-word;
+  padding: 45px;
+  max-width: 980px;
+  margin: 0 auto;
+}
+
+body > *:first-child {
+  margin-top: 0 !important;
+}
+
+body > *:last-child {
+  margin-bottom: 0 !important;
+}
+
+a {
+  background-color: transparent;
+  color: #539bf5;
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+h1, h2, h3, h4, h5, h6 {
+  margin-top: 24px;
+  margin-bottom: 16px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: #f2f4f8;
+}
+
+h1 {
+  font-size: 2em;
+  padding-bottom: .3em;
+  border-bottom: 1px solid #373e47;
+}
+
+h2 {
+  font-size: 1.5em;
+  padding-bottom: .3em;
+  border-bottom: 1px solid #373e47;
+}
+
+h3 { font-size: 1.25em; }
+h4 { font-size: 1em; }
+h5 { font-size: .875em; }
+h6 { font-size: .85em; color: #768390; }
+
+p, blockquote, ul, ol, dl, table, pre, details {
+  margin-top: 0;
+  margin-bottom: 16px;
+}
+
+dt {
+  padding: 0;
+  margin-top: 16px;
+  font-size: 1em;
+  font-style: italic;
+  font-weight: 600;
+}
+
+dd {
+  padding: 0 16px;
+  margin-bottom: 16px;
+}
+
+ul, ol {
+  padding-left: 2em;
+}
+
+ul ul, ul ol, ol ol, ol ul {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
+li {
+  word-wrap: break-all;
+}
+
+blockquote {
+  padding: 0 1em;
+  color: #768390;
+  border-left: .25em solid #373e47;
+}
+
+table {
+  border-spacing: 0;
+  border-collapse: collapse;
+  display: block;
+  width: 100%;
+  width: max-content;
+  max-width: 100%;
+  overflow: auto;
+}
+
+table th {
+  font-weight: 600;
+  background-color: #2d333b;
+}
+
+table th, table td {
+  padding: 6px 13px;
+  border: 1px solid #444c56;
+}
+
+table tr {
+  background-color: #22272e;
+  border-top: 1px solid #373e47;
+}
+
+table tr:nth-child(2n) {
+  background-color: #2d333b;
+}
+
+code, tt {
+  padding: .2em .4em;
+  margin: 0;
+  font-size: 85%;
+  background-color: rgba(99,110,123,0.4);
+  border-radius: 6px;
+  font-family: ui-monospace,SFMono-Regular,SF Mono,Menlo,Consolas,Liberation Mono,monospace;
+}
+
+pre {
+  padding: 16px;
+  overflow: auto;
+  font-size: 85%;
+  line-height: 1.45;
+  background-color: #2d333b;
+  border-radius: 6px;
+  word-wrap: normal;
+}
+
+pre code, pre tt {
+  display: inline;
+  max-width: auto;
+  padding: 0;
+  margin: 0;
+  overflow: visible;
+  line-height: inherit;
+  word-wrap: normal;
+  background-color: transparent;
+  border: 0;
+}
+
+hr {
+  height: .25em;
+  padding: 0;
+  margin: 24px 0;
+  background-color: #373e47;
+  border: 0;
+}
+
+kbd {
+  display: inline-block;
+  padding: 3px 5px;
+  font: 11px ui-monospace,SFMono-Regular,SF Mono,Menlo,Consolas,Liberation Mono,monospace;
+  line-height: 10px;
+  color: #adbac7;
+  vertical-align: middle;
+  background-color: #2d333b;
+  border: solid 1px #444c56;
+  border-bottom-color: #444c56;
+  border-radius: 6px;
+  box-shadow: inset 0 -1px 0 #444c56;
+}
+CSS_EOF
+then
+  printf 'Error: could not write the stylesheet: %s\n' "$CSS_PATH" >&2
+  exit 1
+fi
+
+printf 'GitHub Dark Dimmed installed successfully.\n'
+printf '  %s\n' "$STYLE_PATH" "$CSS_PATH"

@@ -1,0 +1,78 @@
+#!/bin/bash
+
+MACDOWN="/Applications/MacDown 3000.app"
+COTEDITOR="/Applications/CotEditor.app"
+
+show_help() {
+    cat <<'HELP'
+Usage: o [--help] [FILE|DIRECTORY ...]
+
+Open files and directories with macOS applications:
+  No arguments   Open CotEditor.
+  Markdown files Open with MacDown 3000.
+  Other files and directories Open with CotEditor.
+  Missing files are created before opening.
+
+If a preferred editor is unavailable or fails to open, the command falls
+back to macOS `open` and the system's default app. With no arguments and
+no CotEditor, it opens TextEdit.
+
+Dependencies:
+  macOS (includes the `open` command and TextEdit)
+  CotEditor (optional; https://coteditor.com/)
+  MacDown 3000 (optional; https://macdown.app/)
+
+HELP
+}
+
+if [[ "${1:-}" == "--help" ]]; then
+    if [[ $# -ne 1 ]]; then
+        printf 'Usage: %s [--help] [FILE|DIRECTORY ...]\n' "${0##*/}" >&2
+        exit 2
+    fi
+    show_help
+    exit 0
+fi
+
+if [[ $# -eq 0 ]]; then
+    if [[ -d "$COTEDITOR" ]]; then
+        open -a "$COTEDITOR" || open -a TextEdit
+    else
+        open -a TextEdit
+    fi
+    exit $?
+fi
+
+for target in "$@"; do
+    # Create missing files, but not missing directories.
+    if [[ ! -e "$target" ]]; then
+        if [[ "$target" == */ ]]; then
+            echo "Directory does not exist: $target" >&2
+            continue
+        fi
+        touch -- "$target" || continue
+    fi
+
+    # Convert to absolute path.
+    target="$(cd "$(dirname "$target")" && pwd)/$(basename "$target")"
+
+    if [[ -d "$target" ]]; then
+        if [[ -d "$COTEDITOR" ]]; then
+            open -a "$COTEDITOR" "$target" || open "$target"
+        else
+            open "$target"
+        fi
+    elif [[ "$target" == *.md || "$target" == *.MD ]]; then
+        if [[ -d "$MACDOWN" ]]; then
+            open -a "$MACDOWN" "$target" || open "$target"
+        else
+            open "$target"
+        fi
+    else
+        if [[ -d "$COTEDITOR" ]]; then
+            open -a "$COTEDITOR" "$target" || open "$target"
+        else
+            open "$target"
+        fi
+    fi
+done

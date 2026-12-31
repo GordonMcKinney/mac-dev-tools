@@ -1,0 +1,18 @@
+#!/bin/sh
+set -u
+
+if [ "$(id -u)" -ne 0 ]; then
+    printf 'Warning: run with sudo for the full system-wide launchd listing and loaded-extension view.\n' >&2
+fi
+
+printf '%s\n' '=== Non-Apple loaded kernel extensions ==='
+if command -v kmutil >/dev/null 2>&1; then
+    kmutil showloaded 2>&1 | grep -v 'com.apple'
+elif command -v kextstat >/dev/null 2>&1; then
+    kextstat 2>&1 | grep -v 'com.apple'
+else
+    printf 'Neither kmutil nor kextstat is available.\n' >&2
+fi
+
+printf '\n%s\n' '=== Non-Apple launchd jobs ==='
+launchctl list 2>&1 | grep -v 'com.apple' | sort -k 3

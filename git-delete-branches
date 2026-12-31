@@ -1,0 +1,16 @@
+echo "Fetching and pruning remote branches - this is non-destructive:"
+echo
+git fetch --prune
+echo
+echo "Listing local branches that are no longer active on the remote:"
+echo
+git branch -vv | awk '/: gone]/{print $1}'
+while true; do
+    echo
+    read -p "Do you wish to delete the local branches listed above? (y/n) " yn
+    case $yn in
+        [Yy]* ) git branch -vv | awk '/: gone]/{print $1}' | xargs git branch -D; break;;
+        [Nn]* ) exit;;
+        * ) echo "Please answer yes or no.";;
+    esac
+done

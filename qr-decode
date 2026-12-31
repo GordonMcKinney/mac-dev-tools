@@ -1,0 +1,41 @@
+#!/bin/sh
+
+if [ "${1:-}" = "--help" ]; then
+  cat <<'HELP'
+Usage: qr-decode IMAGE [IMAGE ...]
+
+Decode QR codes from generated PNGs or photographs and print the decoded
+text to standard output. Multiple image files can be provided.
+
+Dependencies: zbarimg.
+Install on macOS with Homebrew: brew install zbar
+More information: https://formulae.brew.sh/formula/zbar
+HELP
+  exit 0
+fi
+
+if [ "$#" -eq 0 ]; then
+  printf 'Usage: %s IMAGE [IMAGE ...] (try --help for details)\n' "${0##*/}" >&2
+  exit 2
+fi
+
+if ! command -v zbarimg >/dev/null 2>&1; then
+  printf 'qr-decode: required command "zbarimg" was not found.\n' >&2
+  printf 'Install it with Homebrew: brew install zbar\n' >&2
+  printf 'More information: https://formulae.brew.sh/formula/zbar\n' >&2
+  exit 127
+fi
+
+decoded=$(zbarimg --quiet --raw -- "$@")
+result=$?
+
+if [ -z "$decoded" ]; then
+  if [ "$result" -eq 0 ] || [ "$result" -eq 4 ]; then
+    printf 'qr-decode: no QR code content found in the provided image(s).\n' >&2
+    exit 4
+  fi
+  exit "$result"
+fi
+
+printf '%s\n' "$decoded"
+exit "$result"

@@ -1,0 +1,90 @@
+#!/bin/bash
+
+if [[ "${1:-}" == "--help" ]]; then
+  cat <<'HELP'
+Usage: qr-wifi [--dark] SSID [PASSWORD]
+
+Generate and open a QR code for a password-protected personal Wi-Fi network.
+Uses the broadly compatible T:WPA QR format; WPA3-only support depends on
+the phone and QR scanner.
+By default, the QR code is black on white. Use --dark for white on black.
+If PASSWORD is omitted, it is read without echoing to the terminal.
+Output uses EasyConnect-SSID.png and replaces the prior image for that SSID.
+
+Dependencies: qrencode and macOS open.
+Install qrencode with Homebrew: brew install qrencode
+More information: https://formulae.brew.sh/formula/qrencode
+
+Supplying PASSWORD as an argument may expose it in shell history or process
+listings. Omit it to enter the password at the hidden prompt.
+HELP
+  exit 0
+fi
+
+darkmode=false
+if [[ "${1:-}" == "--dark" ]]; then
+  darkmode=true
+  shift
+fi
+
+if [[ "$#" -lt 1 || "$#" -gt 2 || -z "$1" ]]; then
+  printf 'Usage: %s [--dark] SSID [PASSWORD] (try --help for details)\n' "${0##*/}" >&2
+  exit 2
+fi
+
+if ! command -v qrencode >/dev/null 2>&1; then
+  printf 'qr-wifi: required command "qrencode" was not found.\n' >&2
+  printf 'Install it with Homebrew: brew install qrencode\n' >&2
+  printf 'More information: https://formulae.brew.sh/formula/qrencode\n' >&2
+  exit 127
+fi
+
+if ! command -v open >/dev/null 2>&1; then
+  printf 'qr-wifi: required macOS command "open" was not found.\n' >&2
+  exit 127
+fi
+
+ssid=$1
+if [[ "$#" -eq 2 ]]; then
+  password=$2
+else
+  printf 'Wi-Fi password: ' >&2
+  if ! IFS= read -r -s password; then
+    printf '\nqr-wifi: could not read the Wi-Fi password.\n' >&2
+    exit 2
+  fi
+  printf '\n' >&2
+fi
+
+if [[ -z "$password" ]]; then
+  printf 'qr-wifi: PASSWORD must not be empty.\n' >&2
+  exit 2
+fi
+
+escape_wifi_field() {
+  printf '%s' "$1" | sed \
+    -e 's/\\/\\\\/g' \
+    -e 's/;/\\;/g' \
+    -e 's/,/\\,/g' \
+    -e 's/"/\\"/g' \
+    -e 's/:/\\:/g'
+}
+
+escaped_ssid=$(escape_wifi_field "$ssid")
+escaped_password=$(escape_wifi_field "$password")
+
+if [[ "$darkmode" == true ]]; then
+  foreground=ffffff
+  background=000000
+else
+  foreground=000000
+  background=ffffff
+fi
+
+filename_ssid=${ssid//\//_}
+F="EasyConnect-${filename_ssid}.png"
+
+qrencode -t png -s 20 -l Q --foreground "$foreground" --background "$background" \
+  -o "$F" "WIFI:S:${escaped_ssid};T:WPA;P:${escaped_password};;" || exit $?
+echo "Image written to $F"
+open "$F"

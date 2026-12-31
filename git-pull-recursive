@@ -1,0 +1,70 @@
+#!/bin/bash
+
+tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/git-pull-recursive.XXXXXX") || exit 1
+trap 'rm -rf "$tmpdir"' EXIT
+
+find . -type d -name .git -print0 > "$tmpdir/repos.list"
+
+total=0
+while IFS= read -r -d '' repo; do
+  total=$((total + 1))
+done < "$tmpdir/repos.list"
+
+if [ "$total" -eq 0 ]; then
+  printf 'No Git repositories found.\n'
+  exit 0
+fi
+
+: > "$tmpdir/output.log"
+printf '0\n' > "$tmpdir/completed"
+
+xargs -0 -n1 -P5 sh -c '
+  tmpdir=$1
+  total=$2
+  git_dir=$3
+  repo=${git_dir%/.git}
+  worker_log=$(mktemp "$tmpdir/worker.XXXXXX") || exit 1
+  status=0
+  omit_log=0
+
+  if ! cd "$repo"; then
+    printf "==> %s (could not enter directory)\n" "$repo" > "$worker_log"
+    status=1
+  elif ! git rev-parse --abbrev-ref --symbolic-full-name "@{upstream}" >/dev/null 2>&1; then
+    printf "==> %s (skipping: no upstream)\n" "$PWD" > "$worker_log"
+  else
+    printf "==> %s\n" "$PWD" > "$worker_log"
+    git pull >> "$worker_log" 2>&1
+    status=$?
+    if [ "$status" -eq 0 ] && grep -Fq "Already up to date" "$worker_log"; then
+      omit_log=1
+    fi
+  fi
+
+  while ! mkdir "$tmpdir/lock" 2>/dev/null; do sleep 0.02; done
+  if [ "$omit_log" -eq 0 ]; then
+    cat "$worker_log" >> "$tmpdir/output.log"
+    printf "\n" >> "$tmpdir/output.log"
+  fi
+  completed=$(cat "$tmpdir/completed")
+  completed=$((completed + 1))
+  printf "%s\n" "$completed" > "$tmpdir/completed"
+  percentage=$((completed * 100 / total))
+  if [ -t 1 ]; then
+    printf "\rProgress: %d%% (%d/%d)" "$percentage" "$completed" "$total"
+  else
+    printf "Progress: %d%% (%d/%d)\n" "$percentage" "$completed" "$total"
+  fi
+  rmdir "$tmpdir/lock"
+  rm -f "$worker_log"
+  exit "$status"
+' sh "$tmpdir" "$total" < "$tmpdir/repos.list"
+xargs_status=$?
+
+printf '\n'
+if [ -s "$tmpdir/output.log" ]; then
+  cat "$tmpdir/output.log"
+else
+  printf 'All repositories with an upstream were already up to date.\n'
+fi
+exit "$xargs_status"

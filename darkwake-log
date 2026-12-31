@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -gt 1 ]; then
+    printf 'Usage: %s [COUNT]\n' "$0" >&2
+    exit 2
+fi
+
+count=${1:-256}
+case "$count" in
+    ''|*[!0-9]*|0)
+        printf 'COUNT must be a positive integer.\n' >&2
+        exit 2
+        ;;
+esac
+
+command -v pmset >/dev/null 2>&1 || {
+    printf 'pmset is required but was not found.\n' >&2
+    exit 1
+}
+
+pmset -g log | grep 'DarkWake' | tail -n "$count"

@@ -1,0 +1,120 @@
+#!/bin/bash
+
+set -u
+
+if [[ "$(uname -s)" != "Darwin" ]]; then
+    echo "opencode: this launcher supports macOS only." >&2
+    exit 1
+fi
+
+resolve_path() {
+    local path="$1"
+    local directory
+    local target
+
+    [[ "$path" == /* ]] || path="$PWD/$path"
+
+    while [[ -L "$path" ]]; do
+        directory="$(cd -P "$(dirname "$path")" 2>/dev/null && pwd)" || return 1
+        target="$(readlink "$path")" || return 1
+        if [[ "$target" == /* ]]; then
+            path="$target"
+        else
+            path="$directory/$target"
+        fi
+    done
+
+    directory="$(cd -P "$(dirname "$path")" 2>/dev/null && pwd)" || return 1
+    printf '%s/%s\n' "$directory" "$(basename "$path")"
+}
+
+launcher_source="${BASH_SOURCE[0]}"
+if [[ "$launcher_source" != */* ]]; then
+    launcher_source="$(command -v "$launcher_source")"
+fi
+self_path="$(resolve_path "$launcher_source")"
+
+is_this_launcher() {
+    local candidate_path
+
+    [[ "$1" -ef "$self_path" ]] && return 0
+    candidate_path="$(resolve_path "$1" 2>/dev/null)" || return 1
+    [[ "$candidate_path" == "$self_path" ]]
+}
+
+try_exec() {
+    local candidate="$1"
+
+    if [[ -x "$candidate" && ! -d "$candidate" ]] && ! is_this_launcher "$candidate"; then
+        shift
+        exec "$candidate" "$@"
+    fi
+}
+
+find_in_openchamber_app() {
+    local app="$1"
+    local bundled
+
+    [[ -d "$app/Contents" ]] || return
+
+    while IFS= read -r bundled; do
+        try_exec "$bundled" "$@"
+    done < <(find -L "$app/Contents" -type f -name opencode -print 2>/dev/null)
+}
+
+if [[ -n "${OPENCODE_BIN:-}" ]]; then
+    if [[ -x "$OPENCODE_BIN" && ! -d "$OPENCODE_BIN" ]] && ! is_this_launcher "$OPENCODE_BIN"; then
+        exec "$OPENCODE_BIN" "$@"
+    fi
+    echo "opencode: OPENCODE_BIN is not an executable file: $OPENCODE_BIN" >&2
+    exit 127
+fi
+
+# Search PATH first, skipping this wrapper to avoid recursively launching it.
+IFS=: read -r -a path_entries <<< "${PATH:-}"
+for path_entry in "${path_entries[@]}"; do
+    [[ -n "$path_entry" ]] || path_entry=.
+    path_candidate="$path_entry/opencode"
+    if [[ "$(resolve_path "$path_candidate" 2>/dev/null || true)" == "$self_path" ]]; then
+        continue
+    fi
+    try_exec "$path_candidate" "$@"
+done
+
+# Common standalone, Homebrew, MacPorts, and language package-manager locations.
+for candidate in \
+    "$HOME/.opencode/bin/opencode" \
+    "$HOME/.bun/bin/opencode" \
+    "$HOME/.local/bin/opencode" \
+    "$HOME/Library/pnpm/opencode" \
+    "$HOME/.yarn/bin/opencode" \
+    /opt/homebrew/bin/opencode \
+    /usr/local/bin/opencode \
+    /opt/local/bin/opencode
+do
+    try_exec "$candidate" "$@"
+done
+
+if command -v brew >/dev/null 2>&1; then
+    brew_prefix="$(brew --prefix 2>/dev/null || true)"
+    if [[ -n "$brew_prefix" ]]; then
+        try_exec "$brew_prefix/bin/opencode" "$@"
+    fi
+fi
+
+# The OpenChamber desktop app bundles its own OpenCode CLI inside the app bundle.
+for app in \
+    /Applications/OpenChamber.app \
+    "$HOME/Applications/OpenChamber.app"
+do
+    find_in_openchamber_app "$app" "$@"
+done
+
+if command -v mdfind >/dev/null 2>&1; then
+    while IFS= read -r app; do
+        find_in_openchamber_app "$app" "$@"
+    done < <(mdfind 'kMDItemFSName == "OpenChamber.app"' 2>/dev/null)
+fi
+
+echo "opencode: could not find an executable. Install OpenCode, add it to PATH, or set OPENCODE_BIN." >&2
+exit 127

@@ -1,0 +1,77 @@
+#!/bin/bash
+set -e
+
+O=$(git remote get-url origin)
+B=$(git branch --show-current)
+P=$(git rev-parse --show-prefix)
+
+if [[ -z "$B" ]]; then
+	echo "git-web: cannot determine the current branch (detached HEAD)" >&2
+	exit 1
+fi
+
+case "$O" in
+	git@*:*)
+		REMOTE=${O#git@}
+		HOST=${REMOTE%%:*}
+		REPO_PATH=${REMOTE#*:}
+		O="https://$HOST/$REPO_PATH"
+		;;
+	ssh://git@*)
+		O="https://${O#ssh://git@}"
+		;;
+	https://*|http://*)
+		;;
+	*)
+		echo "git-web: unsupported origin URL: $O" >&2
+		exit 1
+		;;
+esac
+
+# Keep URL encoding in Bash to avoid a jq dependency.
+urlencode() {
+	local input="$1"
+	local preserve_slashes="${2:-false}"
+	local output=""
+	local char hex i
+	local LC_ALL=C
+
+	for ((i = 0; i < ${#input}; i++)); do
+		char=${input:i:1}
+		case "$char" in
+			[a-zA-Z0-9.~_-])
+				output+="$char"
+				;;
+			/)
+				if [[ "$preserve_slashes" == true ]]; then
+					output+="/"
+				else
+					printf -v hex '%02X' "'$char"
+					output+="%$hex"
+				fi
+				;;
+			*)
+				printf -v hex '%02X' "'$char"
+				output+="%$hex"
+				;;
+		esac
+	done
+
+	printf '%s' "$output"
+}
+
+O=${O%.git}
+O=${O%/}
+B=$(urlencode "$B")
+P=${P%/}
+if [[ -n "$P" ]]; then
+	P=$(urlencode "$P" true)
+fi
+
+U="$O/tree/$B"
+if [[ -n "$P" ]]; then
+	U="$U/$P"
+fi
+
+echo "URL: $U"
+open "$U"

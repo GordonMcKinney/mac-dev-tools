@@ -1,0 +1,325 @@
+#!/bin/bash
+
+# Backup policy: edit these lists when maintaining a fork.
+# Paths are relative to $HOME; excluding a directory excludes its whole subtree.
+EXCLUDE_PATHS=(
+	.home-dot.tgz .home-dot.skipped.txt
+	.zsh_history .zsh_sessions .bash_history .bash_sessions .lesshst .viminfo
+	.aws/credentials .aws/cli/cache .aws/sso/cache
+	.codex/plugins/cache .codex/.tmp .codex/cache .codex/computer-use
+	.codex/models_cache.json .codex/shell_snapshots
+	.lmstudio/extensions
+	.npm/_cacache .npm/_npx
+	.swt .ideaLibSources
+	.config/openchamber/run
+)
+# Directory basenames only. Deliberately avoid generic "cache", "tmp", or
+# "extensions": use targeted paths above instead.
+EXCLUDE_DIR_NAMES=(node_modules .cache __pycache__ .Trash)
+# File/symlink basenames (shell glob patterns, interpreted by find).
+# This is a configuration backup, not a live application database backup.
+# Exclude SQLite databases AND sidecars together; do not archive orphan WALs.
+EXCLUDE_FILE_PATTERNS=(
+	'*.log' '*.swp' '.DS_Store' '.zcompdump*'
+	'*.db' '*.db-*' '*.sqlite' '*.sqlite-*' '*.sqlite3' '*.sqlite3-*'
+	'.home-dot.tgz.tmp.*'
+)
+
+usage() {
+	cat <<'EOF'
+Usage: backup-home-dot [--dry-run] [-h|--help]
+
+Archive the dotfiles in $HOME to ~/.home-dot.tgz, skipping large or regenerable
+content automatically. Optionally copies the archive to $HOME_DOT_CLOUD_DIR.
+
+Options:
+  --dry-run   Preview exclusions; no manifests, saved report, or archive written.
+  -h, --help  Show this help.
+
+Skipped automatically (policy and size exclusions are reported on every run):
+  - anything that is not a regular file or symlink (sockets, etc.)
+  - files larger than HOME_DOT_MAX_FILE_MB
+  - paths, directory names, and file patterns in the policy lists at the
+    head of this script (including caches, runtimes, shell history, SQLite
+    databases and their sidecars)
+  - directories containing a CACHEDIR.TAG file
+  - directories that are heavy (more than HOME_DOT_MAX_DIR_MB of files or
+    HOME_DOT_MAX_DIR_FILES files) once large files are removed, pruned at the
+    deepest point where weight is spread out rather than in one subdirectory
+
+Explicit exclusions and CACHEDIR.TAG directories are pruned before inventory.
+The report lists policy rules and matched paths without sizing their contents.
+Settings, custom skills, and conversations remain eligible for backup.
+SQLite application state is excluded, not backed up consistently; use a
+separate database-aware backup if you need it. The *.db rules also exclude
+non-SQLite files with those suffixes.
+
+Environment:
+  HOME_DOT_MAX_FILE_MB     Per-file size cap in MB (default 5)
+  HOME_DOT_MAX_DIR_MB      Directory weight limit in MB (default 50)
+  HOME_DOT_MAX_DIR_FILES   Directory file-count limit (default 5000)
+  HOME_DOT_CLOUD_DIR       Copy the archive here as home-dot.tgz when set
+
+Side effects (normal run): runs 'brew bundle dump' (writes ~/.Brewfile), writes
+~/.config/home-dot/ manifests (VS Code extensions, uv tools) when those tools
+exist, writes ~/.home-dot.tgz and ~/.home-dot.skipped.txt, and may copy the
+archive to HOME_DOT_CLOUD_DIR. The local archive is replaced only after tar
+succeeds; a failed run leaves the previous archive intact. New archives are
+owner-readable/writable only. The archive may contain secrets (SSH keys,
+tokens): review the skip report and protect the archive accordingly. A dry run
+only reads source files and writes temporary scan/report files.
+
+Limitation: file names containing newlines are not supported.
+EOF
+}
+
+dry_run=0
+case "${1:-}" in
+	--dry-run) dry_run=1 ;;
+	-h | --help)
+		usage
+		exit 0
+		;;
+	'') ;;
+	*)
+		usage >&2
+		exit 2
+		;;
+esac
+if [ $# -gt 1 ]; then
+	usage >&2
+	exit 2
+fi
+
+MAX_FILE_MB=${HOME_DOT_MAX_FILE_MB:-5}
+MAX_DIR_MB=${HOME_DOT_MAX_DIR_MB:-50}
+MAX_DIR_FILES=${HOME_DOT_MAX_DIR_FILES:-5000}
+for v in "$MAX_FILE_MB" "$MAX_DIR_MB" "$MAX_DIR_FILES"; do
+	case "$v" in
+		'' | *[!0-9]*)
+			echo "Limits must be positive integers, got: '$v'" >&2
+			exit 2
+			;;
+	esac
+	if ! [ "$v" -gt 0 ] 2>/dev/null; then
+		echo "Limits must be positive integers, got: '$v'" >&2
+		exit 2
+	fi
+done
+
+for dependency in find xargs stat awk sort tar mktemp; do
+	if ! command -v "$dependency" > /dev/null 2>&1; then
+		echo "Required command not found: $dependency (requires macOS/BSD tools)" >&2
+		exit 1
+	fi
+done
+
+# Ensure tar'd files don't contain Mac resource forks
+export COPYFILE_DISABLE=1
+
+# Remember where we are!
+cd "$HOME" || exit 1
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/home-dot.XXXXXX") || exit 1
+ARCHIVE_TMP=
+trap 'rm -rf -- "$TMP"; if [ -n "$ARCHIVE_TMP" ]; then rm -f -- "$ARCHIVE_TMP"; fi' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+B=~/.home-dot.tgz
+SKIPPED=~/.home-dot.skipped.txt
+
+if [ "$dry_run" -eq 0 ]; then
+	# Here we go...
+	if command -v brew &> /dev/null
+	then
+		echo "Getting homebrew information"
+		brew bundle dump
+		mv Brewfile .Brewfile
+	fi
+
+	# Manifests let us skip heavy regenerable directories (e.g. .vscode)
+	mkdir -p .config/home-dot
+	if command -v code &> /dev/null
+	then
+		echo "Getting VS Code extension list"
+		code --list-extensions > .config/home-dot/vscode-extensions.txt 2> /dev/null
+	fi
+	if command -v uv &> /dev/null
+	then
+		echo "Getting uv tool list"
+		uv tool list > .config/home-dot/uv-tools.txt 2> /dev/null
+	fi
+fi
+
+echo "Scanning dotfiles..."
+roots=()
+for path in .[^.]*; do
+	[ -e "$path" ] || [ -L "$path" ] || continue
+	roots+=("$path")
+done
+path_rules=(-false)
+for path in "${EXCLUDE_PATHS[@]}"; do
+	path_rules+=(-o -path "$path")
+done
+dir_rules=(-false)
+for name in "${EXCLUDE_DIR_NAMES[@]}"; do
+	dir_rules+=(-o -name "$name")
+done
+file_rules=(-false)
+for pattern in "${EXCLUDE_FILE_PATTERNS[@]}"; do
+	file_rules+=(-o -name "$pattern")
+done
+touch "$TMP/pruned" "$TMP/paths" "$TMP/inventory"
+if [ "${#roots[@]}" -gt 0 ]; then
+	# Do not descend into known caches, even to count or size their contents.
+	# Symlinks are not followed; targeted paths also exclude symlinks to caches.
+	if ! find "${roots[@]}" -xdev \
+		\( \( "${path_rules[@]}" \) \
+			-o \( -type d \( "${dir_rules[@]}" \
+				-o -exec test -f '{}/CACHEDIR.TAG' \; \) \) \
+			-o \( \( -type f -o -type l \) \( "${file_rules[@]}" \) \) \) \
+		-prune -exec /bin/sh -c \
+			'report=$1; shift; printf "%s\n" "$@" >> "$report"' \
+			sh "$TMP/pruned" '{}' + \
+		-o \( -type f -o -type l \) -print0 \
+		> "$TMP/paths" 2> "$TMP/find-errors"; then
+		echo "Dotfile scan failed; previous archive left unchanged." >&2
+		cat "$TMP/find-errors" >&2
+		exit 1
+	fi
+fi
+if [ -s "$TMP/paths" ]; then
+	if ! xargs -0 stat -f '%z %N' < "$TMP/paths" > "$TMP/inventory"; then
+		echo "Could not inventory dotfiles; previous archive left unchanged." >&2
+		exit 1
+	fi
+fi
+
+# Two passes: total files surviving the size cap, then decide keep/skip.
+awk -v cap="$((MAX_FILE_MB * 1048576))" \
+	-v maxdir="$((MAX_DIR_MB * 1048576))" \
+	-v maxfiles="$MAX_DIR_FILES" \
+	-v keepf="$TMP/keep" -v skipf="$TMP/skipped.raw" '
+function classify(path, size, heavy,   n, parts, i, cur) {
+	n = split(path, parts, "/")
+	cur = ""
+	for (i = 1; i <= n; i++) {
+		cur = (i == 1) ? parts[i] : cur "/" parts[i]
+		if (i < n) {
+			if (heavy && (cur in prune)) { why = "heavy dir"; where = cur; return 1 }
+		}
+	}
+	if (size > cap) { why = "large file"; where = path; return 1 }
+	return 0
+}
+FNR == 1 { pass++ }
+{
+	size = $1 + 0
+	path = substr($0, index($0, " ") + 1)
+}
+pass == 1 {
+	if (!classify(path, size, 0)) {
+		n = split(path, parts, "/")
+		cur = ""
+		for (i = 1; i < n; i++) {
+			cur = (i == 1) ? parts[i] : cur "/" parts[i]
+			files[cur]++
+			bytes[cur] += size
+		}
+	}
+	next
+}
+pass == 2 {
+	if (!prepared) {
+		prepared = 1
+		for (d in bytes)
+			if (bytes[d] > maxdir || files[d] > maxfiles) heavy[d] = 1
+		for (d in heavy) {
+			k = 0
+			for (j = length(d); j > 0; j--) if (substr(d, j, 1) == "/") { k = j; break }
+			if (k > 0) {
+				p = substr(d, 1, k - 1)
+				if (2 * bytes[d] >= bytes[p] || 2 * files[d] >= files[p]) dominant[p] = 1
+			}
+		}
+		for (d in heavy) if (!(d in dominant)) prune[d] = 1
+	}
+	if (classify(path, size, 1)) {
+		if (where == path) {
+			fwhy[path] = why; fbytes[path] = size
+		} else {
+			dwhy[where] = why; dfiles[where]++; dbytes[where] += size
+		}
+	} else {
+		print path > keepf
+	}
+}
+END {
+	for (p in fwhy) printf "%s\t%d\t1\t%s\n", fwhy[p], fbytes[p], p > skipf
+	for (p in dwhy) printf "%s\t%d\t%d\t%s\n", dwhy[p], dbytes[p], dfiles[p], p > skipf
+	close(keepf)
+	close(skipf)
+}
+' "$TMP/inventory" "$TMP/inventory" || exit 1
+touch "$TMP/keep" "$TMP/skipped.raw"
+
+{
+	echo "Policy exclusions (edit the lists at the head of backup-home-dot):"
+	printf '  paths: %s\n' "${EXCLUDE_PATHS[*]}"
+	printf '  directory names: %s\n' "${EXCLUDE_DIR_NAMES[*]}"
+	printf '  file patterns: %s\n' "${EXCLUDE_FILE_PATTERNS[*]}"
+	echo
+	echo "Pruned paths (contents not scanned or sized; includes CACHEDIR.TAG directories):"
+	sort "$TMP/pruned"
+	echo
+	echo "Skipped (limits: file ${MAX_FILE_MB} MB, dir ${MAX_DIR_MB} MB / ${MAX_DIR_FILES} files):"
+	sort -t "$(printf '\t')" -k2,2nr "$TMP/skipped.raw" \
+		| awk -F '\t' '{ printf "%10.1f MB  %7d files  %-13s %s\n", $2 / 1048576, $3, $1, $4 }'
+} > "$TMP/skipped.txt"
+
+kept=$(wc -l < "$TMP/keep" | tr -d ' ')
+echo
+cat "$TMP/skipped.txt"
+echo
+echo "Files to archive: ${kept}"
+
+if [ "$dry_run" -eq 1 ]; then
+	echo "Dry run: no archive created."
+	exit 0
+fi
+
+cp "$TMP/skipped.txt" "$SKIPPED" || exit 1
+echo "Skip report saved to ~/.home-dot.skipped.txt"
+
+# Backup
+echo Backup starting...
+ARCHIVE_TMP=$(mktemp "${B}.tmp.XXXXXX") || exit 1
+if ! tar zcvf "$ARCHIVE_TMP" -T "$TMP/keep"; then
+	echo "tar failed; previous archive left unchanged: ${B}" >&2
+	exit 1
+fi
+if ! mv -f -- "$ARCHIVE_TMP" "$B"; then
+	echo "Could not replace archive; previous archive left unchanged: ${B}" >&2
+	exit 1
+fi
+ARCHIVE_TMP=
+echo
+echo 'Files are archived in ~/.home-dot.tgz'
+
+if [ -n "${HOME_DOT_CLOUD_DIR:-}" ]; then
+	CLOUD_DIR=$HOME_DOT_CLOUD_DIR
+	while [ "$CLOUD_DIR" != "/" ] && [ "${CLOUD_DIR%/}" != "$CLOUD_DIR" ]; do
+		CLOUD_DIR=${CLOUD_DIR%/}
+	done
+	mkdir -p "$CLOUD_DIR"
+	cp "${B}" "$CLOUD_DIR/home-dot.tgz"
+	echo "Archive copied to $CLOUD_DIR/home-dot.tgz"
+else
+	echo "Backup is local only: ${B}"
+	echo "Copy it to a cloud storage system to keep an off-device backup."
+	echo "Set HOME_DOT_CLOUD_DIR to the cloud-synced destination to automate this copy."
+fi
+
+echo
+echo Done!

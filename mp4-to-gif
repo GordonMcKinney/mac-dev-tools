@@ -1,0 +1,61 @@
+#!/bin/sh
+set -eu
+
+usage() {
+    printf 'Usage: %s INPUT.mp4 [OUTPUT.gif]\n' "$0" >&2
+    exit 2
+}
+
+[ "$#" -ge 1 ] && [ "$#" -le 2 ] || usage
+input=$1
+[ -f "$input" ] || { printf 'Input file not found: %s\n' "$input" >&2; exit 1; }
+command -v ffmpeg >/dev/null 2>&1 || {
+    printf 'ffmpeg is required. Install it before running this script.\n' >&2
+    exit 1
+}
+
+if [ "$#" -eq 2 ]; then
+    output=$2
+else
+    case "$input" in
+        *.*) output="${input%.*}.gif" ;;
+        *) output="${input}.gif" ;;
+    esac
+fi
+
+if [ -e "$output" ]; then
+    if [ ! -t 0 ]; then
+        printf 'Output already exists; refusing to overwrite: %s\n' "$output" >&2
+        exit 1
+    fi
+    printf 'Output already exists: %s\nReplace it? [y/N] ' "$output" >&2
+    IFS= read -r answer
+    case "$answer" in
+        y|Y|yes|YES) ;;
+        *) printf 'Cancelled.\n' >&2; exit 1 ;;
+    esac
+fi
+
+tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/mp4-to-gif.XXXXXX")
+trap 'rm -rf "$tmpdir"' EXIT HUP INT TERM
+
+ffmpeg -v error -i "$input" \
+    -vf 'fps=10,scale=320:-1:flags=lanczos,palettegen' \
+    "$tmpdir/palette.png"
+ffmpeg -v error -i "$input" -i "$tmpdir/palette.png" \
+    -lavfi 'fps=10,scale=320:-1:flags=lanczos [new];[new][1:v] paletteuse' \
+    "$tmpdir/output.gif"
+
+if command -v gifsicle >/dev/null 2>&1; then
+    if gifsicle -O3 --lossy=100 "$tmpdir/output.gif" -o "$tmpdir/optimized.gif"; then
+        mv -f "$tmpdir/optimized.gif" "$output"
+    else
+        printf 'gifsicle optimization failed; keeping the unoptimized GIF.\n' >&2
+        mv -f "$tmpdir/output.gif" "$output"
+    fi
+else
+    printf 'gifsicle not found; creating an unoptimized GIF.\n' >&2
+    mv -f "$tmpdir/output.gif" "$output"
+fi
+
+printf 'Created %s (10 FPS, 320 px wide).\n' "$output"

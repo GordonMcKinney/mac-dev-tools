@@ -1,0 +1,47 @@
+#!/bin/sh
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+  printf 'Usage: %s FQDN [PORT]\n' "${0##*/}" >&2
+  exit 2
+fi
+
+FQDN=$1
+PORT=${2:-443}
+case "$FQDN" in
+  ''|-*|*[!a-zA-Z0-9._-]*)
+    printf '%s: FQDN may contain only letters, digits, dots, hyphens, and underscores.\n' "${0##*/}" >&2
+    exit 2
+    ;;
+esac
+case "$PORT" in
+  ''|*[!0-9]*)
+    printf '%s: PORT must be a number from 1 to 65535.\n' "${0##*/}" >&2
+    exit 2
+    ;;
+esac
+
+PORT_NUM=$(printf '%s' "$PORT" | sed 's/^0*//')
+[ -n "$PORT_NUM" ] || PORT_NUM=0
+if [ "${#PORT_NUM}" -gt 5 ] || [ "$PORT_NUM" -lt 1 ] || [ "$PORT_NUM" -gt 65535 ]; then
+  printf '%s: PORT must be a number from 1 to 65535.\n' "${0##*/}" >&2
+  exit 2
+fi
+PORT=$PORT_NUM
+
+TEMP=$(mktemp "${TMPDIR:-/tmp}/openssl.XXXXXXXXX") || exit 1
+CA=$(mktemp "${TMPDIR:-/tmp}/openssl.XXXXXXXXX") || { rm -f "$TEMP"; exit 1; }
+trap 'rm -f "$TEMP" "$CA"' 0
+
+echo "Fetching root CA from $FQDN:$PORT..."
+printf '\n' | openssl s_client -showcerts -connect "$FQDN:$PORT" -servername "$FQDN" 2>/dev/null |
+  sed -n '/-----BEGIN CERTIFICATE-----/,/-----END CERTIFICATE-----/p' > "$TEMP"
+awk '/-----BEGIN CERTIFICATE-----/{flag=1; cert=""} flag{cert=cert $0 "\n"} /-----END CERTIFICATE-----/{flag=0; last_cert=cert} END{printf "%s", last_cert}' "$TEMP" > "$CA"
+echo
+cat "$CA"
+echo
+echo "Summary:"
+openssl crl2pkcs7 -nocrl -certfile "$CA" | openssl pkcs7 -print_certs -text -noout | grep -E "(Subject:|Issuer:)"
+cat "$CA" | pbcopy 2> /dev/null
+  if [ $? -eq 0 ]; then
+      echo
+      echo "Certificate has been copied to the clipboard"
+  fi

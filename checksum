@@ -1,0 +1,83 @@
+#!/bin/sh
+set -eu
+
+usage() {
+    printf 'Usage:\n  %s create DIRECTORY\n  %s verify MANIFEST\n' "$0" "$0" >&2
+    exit 2
+}
+
+ask_before_replace() {
+    path=$1
+    if [ ! -e "$path" ]; then
+        return
+    fi
+    if [ ! -t 0 ]; then
+        printf 'File already exists; refusing to overwrite: %s\n' "$path" >&2
+        exit 1
+    fi
+    printf 'File already exists: %s\nReplace it? [y/N] ' "$path" >&2
+    IFS= read -r answer
+    case "$answer" in
+        y|Y|yes|YES) ;;
+        *) printf 'Cancelled.\n' >&2; exit 1 ;;
+    esac
+}
+
+if [ "$#" -ne 2 ]; then
+    usage
+fi
+
+case "$1" in
+    create)
+        directory=$2
+        [ -d "$directory" ] || {
+            printf 'Directory not found: %s\n' "$directory" >&2
+            exit 1
+        }
+        command -v shasum >/dev/null 2>&1 || {
+            printf 'shasum is required but was not found.\n' >&2
+            exit 1
+        }
+
+        directory=$(cd "$directory" && pwd -P)
+        manifest="$directory/sums.txt"
+        ask_before_replace "$manifest"
+        tmp=$(mktemp "${TMPDIR:-/tmp}/checksum.XXXXXX")
+        trap 'rm -f "$tmp"' EXIT HUP INT TERM
+
+        if ! (cd "$directory" && find . -type f ! -path './sums.txt' -exec shasum -a 256 {} +) > "$tmp"; then
+            printf 'Failed to generate checksums; existing manifest was left unchanged.\n' >&2
+            exit 1
+        fi
+        mv -f "$tmp" "$manifest"
+        trap - EXIT HUP INT TERM
+        printf 'Wrote SHA-256 checksums to %s\n' "$manifest"
+        ;;
+    verify)
+        manifest=$2
+        [ -f "$manifest" ] || {
+            printf 'Manifest not found: %s\n' "$manifest" >&2
+            exit 1
+        }
+        command -v shasum >/dev/null 2>&1 || {
+            printf 'shasum is required but was not found.\n' >&2
+            exit 1
+        }
+        manifest_dir=$(dirname "$manifest")
+        manifest_name=$(basename "$manifest")
+        tmp=$(mktemp "${TMPDIR:-/tmp}/checksum-verify.XXXXXX")
+        trap 'rm -f "$tmp"' EXIT HUP INT TERM
+        if (cd "$manifest_dir" && shasum -a 256 -c "$manifest_name") > "$tmp"; then
+            cat "$tmp"
+            printf 'All files verified successfully.\n'
+        else
+            status=$?
+            cat "$tmp"
+            printf 'Verification failed: one or more files did not match.\n' >&2
+            exit "$status"
+        fi
+        ;;
+    *)
+        usage
+        ;;
+esac

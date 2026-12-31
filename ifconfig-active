@@ -1,0 +1,7 @@
+#!/bin/sh
+ifconfig -u | awk '
+  /^[a-z]/ {if (active) printf "%s", block; block=$0"\n"; active=0; next}
+  {block = block $0 "\n"}
+  /status: active/ {active=1}
+  END {if (active) printf "%s", block}
+'

@@ -1,0 +1,56 @@
+#!/bin/sh
+
+if [ "${1:-}" = "--help" ]; then
+  cat <<'HELP'
+Usage: qr-create [--dark] TEXT
+
+Generate and open a QR code PNG in the current directory.
+By default, the QR code is black on white. Use --dark for white on black.
+Existing images are preserved; output names increment from qr.png.
+
+Dependencies: qrencode and macOS open.
+HELP
+  exit 0
+fi
+
+darkmode=false
+if [ "${1:-}" = "--dark" ]; then
+  darkmode=true
+  shift
+fi
+
+if [ "$#" -ne 1 ]; then
+  printf 'Usage: %s [--dark] TEXT (try --help for details)\n' "${0##*/}" >&2
+  exit 2
+fi
+
+if [ -z "$1" ]; then
+  printf 'qr-create: TEXT must not be empty.\n' >&2
+  exit 2
+fi
+
+if ! command -v qrencode >/dev/null 2>&1; then
+  printf 'qr-create: required command "qrencode" was not found.\n' >&2
+  printf 'Install it with Homebrew: brew install qrencode\n' >&2
+  printf 'More information: https://formulae.brew.sh/formula/qrencode\n' >&2
+  exit 127
+fi
+
+if [ "$darkmode" = true ]; then
+  foreground=ffffff
+  background=000000
+else
+  foreground=000000
+  background=ffffff
+fi
+
+F=qr.png
+i=1
+while [ -e "$F" ]; do
+  F="qr($i).png"
+  i=$((i + 1))
+done
+
+qrencode -t png -s 20 -l Q --foreground "$foreground" --background "$background" -o "$F" "$1" || exit $?
+echo "Image written to $F"
+open "$F"

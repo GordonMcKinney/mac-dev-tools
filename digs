@@ -1,0 +1,5 @@
+#!/bin/sh
+printf '$'
+printf ' %s' dig +noall +answer "$@"
+printf '\n'
+exec dig +noall +answer "$@"

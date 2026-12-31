@@ -1,0 +1,37 @@
+#!/bin/sh
+
+if [ "${1:-}" = "--help" ]; then
+  cat <<'HELP'
+Usage: myip
+
+Report the public IPv4 and IPv6 addresses visible to ipify over HTTPS.
+If the network has no IPv6 connectivity, IPv6 is reported as unavailable.
+
+Dependency: curl.
+Service: https://www.ipify.org/
+HELP
+  exit 0
+fi
+
+if ! command -v curl >/dev/null 2>&1; then
+  printf 'myip: required command "curl" was not found.\n' >&2
+  exit 127
+fi
+
+found=0
+
+if address=$(curl -4 -fsS --max-time 5 https://api64.ipify.org 2>/dev/null) && [ -n "$address" ]; then
+  printf 'IPv4: %s\n' "$address"
+  found=1
+else
+  printf 'IPv4: unavailable\n'
+fi
+
+if address=$(curl -6 -fsS --max-time 5 https://api64.ipify.org 2>/dev/null) && [ -n "$address" ]; then
+  printf 'IPv6: %s\n' "$address"
+  found=1
+else
+  printf 'IPv6: unavailable\n'
+fi
+
+[ "$found" -eq 1 ]

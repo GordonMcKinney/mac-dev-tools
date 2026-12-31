@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+
+show_help() {
+    cat <<'HELP'
+Usage: docker [--help] [DOCKER_ARGUMENT ...]
+
+Run the Docker CLI found on PATH, skipping this wrapper. If the Docker
+daemon is unavailable and Podman is installed, attempt to start the
+Podman machine first.
+
+Set DOCKER_CLI to an executable path to select a specific Docker CLI.
+Podman is optional; without it, the command is passed directly to Docker.
+
+HELP
+}
+
+if [[ "${1:-}" == "--help" ]]; then
+    show_help
+    exit 0
+fi
+
+resolve_docker_cli() {
+    local self_path path_entry candidate
+    local -a path_entries
+
+    self_path=$(command -v "$0" 2>/dev/null || printf '%s' "$0")
+    [[ "$self_path" == /* ]] || self_path="$PWD/$self_path"
+
+    if [[ -n "${DOCKER_CLI:-}" ]]; then
+        candidate=$DOCKER_CLI
+        if [[ -x "$candidate" && ! "$candidate" -ef "$self_path" ]]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+        return 1
+    fi
+
+    IFS=: read -r -a path_entries <<< "${PATH:-}"
+    for path_entry in "${path_entries[@]}"; do
+        [[ -n "$path_entry" ]] || path_entry=.
+        candidate="$path_entry/docker"
+        if [[ -x "$candidate" && ! "$candidate" -ef "$self_path" ]]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+if ! docker_cli=$(resolve_docker_cli); then
+    printf 'docker: no Docker CLI found. Install Docker or set DOCKER_CLI.\n' >&2
+    exit 127
+fi
+
+if ! "$docker_cli" info >/dev/null 2>&1 && command -v podman >/dev/null 2>&1; then
+    printf 'Docker daemon is unavailable; attempting to start the Podman machine...\n' >&2
+    if ! podman machine start; then
+        printf 'docker: Podman machine start failed; continuing with Docker CLI.\n' >&2
+    fi
+fi
+
+exec "$docker_cli" "$@"
