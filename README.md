@@ -12,21 +12,7 @@ for the complete terms, including the warranty disclaimer and limitation of liab
 
 ### Backups
 
-- `backup-home-dot` — Archive home dotfiles to `~/.home-dot.tgz`; optionally copy to
-  `HOME_DOT_CLOUD_DIR`. Requires macOS/BSD tools. Edit exclusion lists at the head of
-  the script to customize paths, directory names, and file patterns. Prunes known
-  caches, temporary installs, runtimes, and `CACHEDIR.TAG` directories before scanning.
-  Excludes shell histories, AWS credential caches, and SQLite databases with their
-  sidecars; this is not a database/state backup. The `*.db` rules also exclude
-  non-SQLite files with those suffixes. Settings, custom skills, and conversations
-  remain eligible. Skips sockets, large files, and heavy directories (tunable via
-  `HOME_DOT_MAX_FILE_MB`, `HOME_DOT_MAX_DIR_MB`, `HOME_DOT_MAX_DIR_FILES`).
-  Records exclusions in `~/.home-dot.skipped.txt`; pruned contents are not sized.
-  `--dry-run` uses temporary files only, without manifests, saved report, or archive.
-  Normal runs use `brew bundle dump` and write VS Code/uv manifests to
-  `~/.config/home-dot/`. Replaces the local archive atomically only after tar succeeds;
-  new archives are owner-readable/writable only. Cloud copies are not atomic.
-  Archives may contain secrets (SSH keys, tokens); protect and review them.
+- `backup-home-dot` — Archive ~/.* files, use --help for more detailed information.
 - `checksum` — Create or verify SHA-256 manifests for a directory; asks before replacing an existing manifest.
 
 ### Docker
